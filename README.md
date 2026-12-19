@@ -1,5 +1,7 @@
 # ESP32-S3 Classic Bluetooth in software
 
+For experimental ESP32-C3 loopback and RX tests, see [C3 bring-up](c3/README.md).
+
 **This project is deeply inspired by [NoModem](https://github.com/jonathanmuller/NoModem).**
 It adapts NoModem's radio driver, OS support and USB console to run a software Bluetooth
 Basic Rate peripheral on the ESP32-S3's 2.4 GHz radio.

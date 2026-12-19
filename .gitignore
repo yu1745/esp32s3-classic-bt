@@ -12,3 +12,9 @@ __pycache__/
 *.log
 .vscode/
 .idea/
+
+/c3/build*/
+/c3/sdkconfig
+/c3/sdkconfig.old
+/c3/managed_components/
+/c3/dependencies.lock
