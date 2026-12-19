@@ -10,3 +10,8 @@ for suite in bb gfsk rx spp; do
         "components/bt_br/test/host_${suite}_test.c" -lm -o "$tmp/$suite"
     "$tmp/$suite"
 done
+# The C3 uses the full DH1 payload and negotiates a larger RFCOMM MTU.
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DCONFIG_IDF_TARGET_ESP32C3=1 \
+    -Icomponents/bt_br/include components/bt_br/src/bt_host.c \
+    components/bt_br/test/host_spp_test.c -o "$tmp/spp-c3"
+"$tmp/spp-c3"

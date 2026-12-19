@@ -1,69 +1,90 @@
-# ESP32-C3 bring-up
+# ESP32-C3 Classic Bluetooth SPP echo
 
-This ESP-IDF project runs a memory loopback and a short radio capture test.
-It has no over-the-air SPP link or radio TX implementation. The root project still builds for S3.
+This experimental port runs a Bluetooth Basic Rate peripheral on the C3 radio.
+It supports inquiry, page, single-slot ACL, a subset of LMP, L2CAP, SDP and
+binary RFCOMM echo on channel 1. The root ESP-IDF project still targets the S3.
 
-Tested on ESP32-C3 QFN32 revision 0.4 with 4 MiB flash, ESP-IDF v6.1 and native USB.
-With the IDF environment active, run from this directory (replace PORT with the C3 device).
+**Use only with your own equipment in an authorized RF test environment.**
+The PHY may emit calibration tones at startup. The firmware uses private
+interfaces and has no RF compliance certification. There is no pairing,
+encryption, EDR, Wi-Fi coexistence or hardware UART bridge. Do not send secrets.
+
+## Reproduce the 115200 baud equivalent test
+
+The test setup uses a C3 QFN32 revision 0.4 at 160 MHz, 4 MiB flash, native
+USB Serial/JTAG and an Intel AX200 on Linux. Use ESP-IDF v6.1
+(`9a97f6c54ec638111ce55cd36581b3c192f15207`). From this directory with
+the IDF environment active, replace PORT with the C3 serial port and run
 
 ```sh
 idf.py build
 idf.py -p PORT flash monitor
 ```
 
-The boot test generates a DH1 packet containing one RFCOMM UIH frame for each of the
-64 whitening seeds. It renders 40 MS/s IQ in RAM, resamples to 16 MS/s, tracks symbol
-timing, verifies the header and CRC and checks the echo queued by the shared host.
-The RFCOMM channel starts open. The final synthetic packet also exercises sync acquisition.
+Record the address printed next to `C3`. At `ready`, enter `page 30`.
+The argument is the time in seconds to accept new connections. The link can
+continue past the scan window. In a separate Linux terminal at the repository
+root, use Python 3.9+ with Bluetooth socket support. Replace the example address.
 
-**RF notice.** ESP-IDF PHY initialization may emit calibration tones. Run only
-in a controlled environment where transmission is authorized. The test never
-hands the generated reply to a DAC. It uses private PHY functions and registers.
+```sh
+python3 tools/spp_test/stream.py AA:BB:CC:DD:EE:FF --size 691200 --paced --chunk 127
+```
 
-## Overlapping capture and reply preparation
+The client generates a deterministic binary stream at 11,520 B/s (115200 baud,
+8N1), batches it in 127-byte frames, and compares every echoed byte in order.
+The test fails on a mismatch, a stalled connection, or if the simulated source
+backlog reaches 8,192 bytes. Its final drain includes the last round trip.
+A short unpaced throughput check uses `--size 98304 --window 1524` without
+`--paced`. Allow a previous connection to disconnect before retrying.
 
-The linker and heap reservations cover the middle 128 KiB RX bank and 64 KiB
-at the start of the next bank for CPU staging. Only the RX bank is handed to
-the radio. This leaves the top of SRAM, including ROM state, alone.
+## Console
 
-A queued DH1 reply can be predicted before the incoming header is known.
-For a fixed LAP, cache the first 71 symbols. The shape of symbol 71
-(zero-based) depends on the first header bit and must be regenerated.
-While the radio writes 6,016 samples at 16 MS/s, the CPU encodes and renders
-the prediction at 40 MS/s. After capture, the test checks all RX markers and
-compares every staged IQ word against a separate full render. It checks the
-376 µs deadline using both CPU cycles and the hardware write position.
+- `page 30` listens for a directed page. `discover 30` responds to general
+  inquiry. `spp 30` alternates both. Each can transmit. Use 1–120 seconds.
+- `bench` checks DAC completion timing with the RF transmit path off and
+  measures cached retunes. `test` runs synthetic loopback, overlapping IQ
+  capture and rendering, and an inquiry detection test. Run after a fresh boot.
+- `id` actively sends up to 48 test ID packets at 2479 MHz. Use only in an
+  isolated setup. The console blocks during commands.
 
-This is a timing experiment. A real link must verify the incoming frame and
-ACK before using a prediction. DAC playback, retuning and turnaround remain
-untested. No continuous SPP throughput has been measured on C3.
+## Timing and memory
 
-## Inquiry detection
+A 625 µs slot is 100,000 CPU cycles. The peripheral tracks the central's
+clock with early/on-time/late access code correlations, estimates carrier
+offset over the sync word and maintains gain separately for each channel.
+The 79 PLL settings are calibrated at startup. The cached register sequence
+takes roughly 28 µs to apply on this board, excluding settling.
 
-On boot, after the timing tests, the firmware takes 512 separate snapshots
-of 16,000 samples at 2402 MHz with gain index 15. To test with Linux BlueZ,
-start `hcitool inq --length=6` when the DH1 length 27 result appears. Repeat
-without inquiry for a control. Each snapshot is DC-corrected and scanned
-in both IQ orders. The scanner reports raw and exact matches by snapshot.
-Valid hits also require an amplitude ratio of at least 3, estimated frequency
-offset within ±150 kHz and positive correlation at lags 1, 2 and 4 above
-half the signal power. This last test rejects off-channel signals whose
-rotation can invert the discriminator after 4:1 decimation.
+The linker and heap reservations keep the middle 128 KiB SRAM bank for RX.
+The DAC waveform occupies the lower 64 KiB of the next bank. The ROM also
+uses the top of that bank. The driver masks interrupts during playback and
+returns ownership to the CPU before any SDK calls. The task watchdog monitors
+the link task instead of the idle task during a connection.
 
-The register layout and gain control are informed by the
-[ESPARGOS C3 receiver](https://github.com/ESPARGOS/esp-sdr/blob/3ab3b65bb62f2d9427ee33c2c3b627427e729294/main/targets/esp32c3/receiver.c).
+During a 376 µs capture, the CPU predicts, encodes and renders a queued
+packet at 40 MS/s. It checks the peer header, acknowledgement and payload CRC
+before transmitting. The live path renders the entire packet. The separate
+self-test also checks a cached 71-symbol prefix optimization. The C3 uses
+27-byte DH1 fragments and a 400-entry outgoing queue. Five fragments carry
+a 127-byte RFCOMM payload including the L2CAP and RFCOMM overhead.
 
-## Board results
+The radio work builds on [NoModem](https://github.com/jonathanmuller/NoModem)
+and the [ESPARGOS C3 receiver](https://github.com/ESPARGOS/esp-sdr/blob/3ab3b65bb62f2d9427ee33c2c3b627427e729294/main/targets/esp32c3/receiver.c).
+See the [project credits and licenses](../README.md#source-and-licenses).
 
-On a C3 v0.4 at 160 MHz, two boots each passed all 64 synthetic echoes and
-both 1,024-slot staging trials. The 24-byte DH1 mean/max was 43,442/55,191
-cycles and the 27-byte mean/max was 47,206/47,236. The deadline was 60,160
-cycles. The prefix was prepared before timing. The reference render and
-sample checks run between trials, so these are separate slots, not a live link.
+## AX200 measurements
 
-With an AX200 issuing inquiry, 21 hits passed the center-channel checks in
-512 snapshots with Q in the low ten bits (mean estimated CFO −53,715 Hz).
-The swapped order gave no valid hits. Neither order produced a hit in the
-512-snapshot control without inquiry. Raw matches alone were ambiguous.
-One scalar scan still took about 2.53 ms per 1 ms capture, excluding DC
-removal and hit validation. This is a duty-cycled discovery test.
+The paced test uses a real bidirectional RFCOMM connection. The simulated UART
+source runs for 60 s and counts the 691,200 verified bytes once per direction.
+The timing excludes connection setup. The console reports radio retries even
+when the application receives every byte intact.
+
+The first run with per-channel gain control verified 691,200 bytes in 60.025 s,
+with 910 bytes peak backlog and 25 ms final drain. After a hardware reset the
+same image verified 691,200 bytes in 60.032 s, with 1,118 bytes peak backlog
+and 32 ms final drain. Both runs used the page command and 127-byte batches.
+The previous global gain
+version passed once but took 1.641 s to drain on a repeat, exceeding the
+backlog limit. Page responses can still miss a deadline and connection setup
+can require several attempts. These are measurements on one nearby pair of
+devices. Long-term reliability and physical UART operation remain untested.

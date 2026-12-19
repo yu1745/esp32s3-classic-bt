@@ -1,6 +1,6 @@
 # ESP32-S3 Classic Bluetooth in software
 
-For experimental ESP32-C3 loopback and RX tests, see [C3 bring-up](c3/README.md).
+For the experimental ESP32-C3 port and its 115200 baud equivalent echo test, see [C3 SPP](c3/README.md).
 
 **This project is deeply inspired by [NoModem](https://github.com/jonathanmuller/NoModem).**
 It adapts NoModem's radio driver, OS support and USB console to run a software Bluetooth

@@ -1,13 +1,21 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef BT_HOST_H
 #define BT_HOST_H
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 
 /* Five DH1 payloads fit one RFCOMM frame including both headers and FCS. */
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+#define BT_HOST_MTU 27
+#define BT_HOST_QUEUE 400
+#else
 #define BT_HOST_MTU 24
 #define BT_HOST_QUEUE 80
+#endif
 #define BT_RFCOMM_MTU (5 * BT_HOST_MTU - 8)
 struct bt_acl { uint8_t llid, len, data[BT_HOST_MTU]; };
 struct bt_host {
