@@ -1,0 +1,30 @@
+# The code that runs inside a slot must not wait for the flash: both cores share the instruction cache.
+[mapping:classic_spp]
+archive: libclassic_spp.a
+entries:
+    if CLASSIC_SPP_IRAM = y:
+        * (noflash)
+    else:
+        * (default)
+
+[mapping:classic_spp_rftest]
+archive: librftest.a
+entries:
+    if CLASSIC_SPP_IRAM = y:
+        wifi:force_tx_gain (noflash)
+        wifi:force_ble_tx_gain (noflash)
+        phy_test:force_txon_mode (noflash)
+        phy_test:force_rx_gain (noflash)
+        phy_test:bt_rx_force (noflash)
+    else:
+        * (default)
+
+[mapping:classic_spp_rtos]
+archive: libfreertos.a
+entries:
+    if CLASSIC_SPP_IRAM = y:
+        tasks:xTaskGetCurrentTaskHandle (noflash_text)
+        tasks:ulTaskGenericNotifyTake (noflash_text)
+        tasks:prvAddCurrentTaskToDelayedList (noflash_text)
+    else:
+        * (default)

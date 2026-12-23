@@ -65,7 +65,8 @@ static void packet_head(struct packet *k, const uint32_t *words)
 	int32_t v[64];
 	int best = 0;
 	const uint32_t *p = words + LEAD_SAMPLES - 8;
-	for (int off = -4; off <= 4; off += 4) {
+	const int range = k->page ? 20 : 4; /* the first packets of a link may be off by a microsecond */
+	for (int off = -range; off <= range; off += 4) {
 		int32_t edge[16];
 		const int corr = sync_corr(p + off, k->ac, 4, 16, edge);
 		if (corr > best) { best = corr; k->shift = off; memcpy(v, edge, sizeof(edge)); }
@@ -89,16 +90,16 @@ static void packet_head(struct packet *k, const uint32_t *words)
 
 static void packet_bits(struct packet *k, const uint32_t *words, size_t n)
 {
-	int32_t v[32];
+	int32_t v[24];
 	while (n) {
-		const size_t m = n < 32 ? n : 32;
+		const size_t m = n < 24 ? n : 24; /* with 7 bits before them they fit a word */
 		bt_timed_soft(words, v, m);
 		const int mean = k->mean, doubt = k->doubt;
 		unsigned weak = 0, at = k->bit & 7;
-		uint64_t bits = 0;
+		uint32_t bits = 0;
 		for (size_t i = 0; i < m; i++) {
 			const int d = v[i] - mean;
-			bits |= (uint64_t)(d > 0) << i;
+			bits |= (uint32_t)(d > 0) << i;
 			weak += abs(d) < doubt;
 		}
 		bits <<= at;

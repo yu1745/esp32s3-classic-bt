@@ -103,13 +103,21 @@ static ALWAYS_INLINE void sdr_busy_wait_us(uint32_t us)
 	esp_rom_delay_us(us);
 }
 
+/* Block the calling task until shortly before CCOUNT reaches target, then let the caller spin the rest. Returns at
+ * once if the wait is short or the task did not call sdr_sleep_enable(). Never with interrupts masked. */
+void sdr_sleep_until(uint32_t target);
+/* Reserve Xtensa timer 1 of this core for the calling task, which must be pinned. 0 or -ENODEV. */
+int sdr_sleep_enable(void);
+void sdr_sleep_disable(void);
+/* Cycles spent in sdr_sleep_until(). */
+extern uint64_t radio_slept;
+
 /* Locks */
 
-/* A sleeping recursive lock, waits forever; zeroed is valid (created on first lock, static storage). */
+/* A sleeping recursive lock, waits forever; zeroed is valid. */
 typedef struct sdr_mutex {
-	SemaphoreHandle_t handle;
-	StaticSemaphore_t storage;
-	uint32_t state;
+	void *owner;
+	uint32_t depth;
 } sdr_mutex_t;
 
 #define SDR_MUTEX_DEFINE(name) sdr_mutex_t name

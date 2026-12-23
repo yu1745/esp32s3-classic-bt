@@ -31,7 +31,7 @@ static void echo_task(void *arg)
 void app_main(void)
 {
 	classic_spp_config_t config = CLASSIC_SPP_CONFIG_DEFAULT();
-	config.device_name = "S3-SPP";
+	config.device_name = "ESP32-SPP";
 	ESP_ERROR_CHECK(esp_event_loop_create_default());
 	ESP_ERROR_CHECK(esp_event_handler_register(CLASSIC_SPP_EVENT, ESP_EVENT_ANY_ID, on_spp, NULL));
 	ESP_ERROR_CHECK(classic_spp_start(&config));

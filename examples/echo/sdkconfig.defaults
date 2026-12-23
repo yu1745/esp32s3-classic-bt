@@ -1,5 +1,2 @@
+# idf.py set-target esp32c3 for the other chip.
 CONFIG_IDF_TARGET="esp32s3"
-# The radio timing assumes 240 MHz.
-CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
-# Cache misses would make replies late.
-CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y

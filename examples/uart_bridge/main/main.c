@@ -1,13 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Wireless serial port: UART1 on GPIO17 (TX) and GPIO18 (RX), 115200 baud 8N1. */
+/* Wireless serial port: UART1, 115200 baud 8N1, on GPIO17 (TX) and GPIO18 (RX), or 4 and 5 of the ESP32-C3. */
 #include "classic_spp.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/task.h"
 
 #define PORT   UART_NUM_1
+#if CONFIG_IDF_TARGET_ESP32C3
+#define TX_PIN 4
+#define RX_PIN 5
+#else
 #define TX_PIN 17
 #define RX_PIN 18
+#endif
 #define BAUD   115200
 
 static void uart_to_spp(void *arg)

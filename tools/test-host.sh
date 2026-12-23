@@ -25,3 +25,13 @@ done
     components/classic_spp/bt_br/src/{bt_bb,bt_gfsk,bt_rx}.c components/classic_spp/src/spp_packet.c \
     components/classic_spp/bt_br/test/host_packet_test.c -lm -o "$tmp/packet"
 "$tmp/packet"
+# The faster receive path of the ESP32-C3.
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DBT_SOFT_FAST -Icomponents/classic_spp/bt_br/include \
+    components/classic_spp/bt_br/src/{bt_bb,bt_gfsk,bt_rx}.c \
+    components/classic_spp/bt_br/test/host_rx_test.c -lm -o "$tmp/rx-c3"
+"$tmp/rx-c3"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DBT_SOFT_FAST \
+    -Icomponents/classic_spp/bt_br/include -Icomponents/classic_spp/src \
+    components/classic_spp/bt_br/src/{bt_bb,bt_gfsk,bt_rx}.c components/classic_spp/src/spp_packet.c \
+    components/classic_spp/bt_br/test/host_packet_test.c -lm -o "$tmp/packet-c3"
+"$tmp/packet-c3"

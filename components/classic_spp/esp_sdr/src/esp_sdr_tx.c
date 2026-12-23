@@ -282,6 +282,7 @@ static int fire_frame_exact(const size_t counts[3], uint32_t target_cycle)
 	for (size_t i = 0; i < 3U; i++) {
 		sdr_irq_state_t key;
 
+		sdr_sleep_until(t - guard - pre);
 		while ((int32_t)(t - guard - pre - sdr_cycles32()) > 0) {
 		}
 		key = sdr_irq_mask();
@@ -317,6 +318,7 @@ int esp_sdr_tx_fire_stream(size_t samples, uint32_t target_cycle, esp_sdr_tx_fil
 
 	if (dac_rate != ESP_SDR_RATE_40MSPS) return -EINVAL;
 	if ((int32_t)(target_cycle - pre - sdr_cycles32()) <= 0) return -ETIME;
+	sdr_sleep_until(target_cycle - pre);
 	while ((int32_t)(target_cycle - pre - sdr_cycles32()) > 0) {
 	}
 	key = sdr_irq_mask();
@@ -327,6 +329,7 @@ int esp_sdr_tx_fire_stream(size_t samples, uint32_t target_cycle, esp_sdr_tx_fil
 		const uint32_t t = target_cycle + n * ESP_SDR_TX_UNIT * cps;
 
 		fill(arg, words[n & 1U], n);
+		sdr_sleep_until(t - pre);
 		while ((int32_t)(t - pre - sdr_cycles32()) > 0) {
 		}
 		key = sdr_irq_mask();
@@ -336,6 +339,7 @@ int esp_sdr_tx_fire_stream(size_t samples, uint32_t target_cycle, esp_sdr_tx_fil
 		sdr_irq_restore(key);
 		if (late) return -ETIMEDOUT;
 	}
+	sdr_sleep_until(target_cycle + samples * cps);
 	while ((int32_t)(target_cycle + samples * cps - sdr_cycles32()) > 0) {
 	}
 	REG_WRITE(DAC_TRIG_REG, 0);

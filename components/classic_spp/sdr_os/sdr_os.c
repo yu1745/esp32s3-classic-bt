@@ -5,6 +5,8 @@
 
 #include "esp_err.h"
 #include "esp_freertos_hooks.h"
+#include "esp_intr_alloc.h"
+#include "xtensa/core-macros.h"
 
 _Static_assert(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ == SDR_CYCLES_PER_US,
 	       "sdr_os: the radio timing assumes a 240 MHz CPU");
@@ -66,6 +68,63 @@ void sdr_sleep_ms(uint32_t ms)
 	if (ms > 0U) vTaskDelay(DIV_ROUND_UP(ms, portTICK_PERIOD_MS) + 1U);
 }
 
+/* Sleep to a cycle count. A task is running about 10 us after its timer fires, in rare cases 22. */
+
+#define SLEEP_EARLY_US 25U
+#define SLEEP_MIN_US   20U
+
+uint64_t radio_slept;
+
+#if CONFIG_CLASSIC_SPP_SLEEP
+static TaskHandle_t sleeper;
+static intr_handle_t sleep_intr;
+
+static IRAM_ATTR void sleep_isr(void *arg)
+{
+	BaseType_t woken = pdFALSE;
+
+	(void)arg;
+	/* Writing clears the interrupt. The next match is 18 s away and harmless. */
+	XTHAL_SET_CCOMPARE(1, sdr_cycles32() - 1U);
+	if (sleeper != NULL) vTaskNotifyGiveFromISR(sleeper, &woken);
+	portYIELD_FROM_ISR(woken);
+}
+
+int sdr_sleep_enable(void)
+{
+	XTHAL_SET_CCOMPARE(1, sdr_cycles32() - 1U);
+	if (esp_intr_alloc(ETS_INTERNAL_TIMER1_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3 | ESP_INTR_FLAG_IRAM, sleep_isr, NULL,
+			   &sleep_intr) != ESP_OK) return -ENODEV;
+	sleeper = xTaskGetCurrentTaskHandle();
+	return 0;
+}
+
+void sdr_sleep_disable(void)
+{
+	if (sleeper == NULL) return;
+	sleeper = NULL;
+	(void)esp_intr_free(sleep_intr);
+}
+
+IRAM_ATTR void sdr_sleep_until(uint32_t target)
+{
+	if (sleeper == NULL || sleeper != xTaskGetCurrentTaskHandle()) return;
+	/* Masked: an interrupt in between could move the match into the past. */
+	const sdr_irq_state_t key = sdr_irq_mask();
+	const uint32_t begin = sdr_cycles32();
+	const bool worth = (int32_t)(target - begin) > (int32_t)sdr_us_to_cycles(SLEEP_EARLY_US + SLEEP_MIN_US);
+	if (worth) XTHAL_SET_CCOMPARE(1, target - sdr_us_to_cycles(SLEEP_EARLY_US));
+	sdr_irq_restore(key);
+	if (!worth) return;
+	(void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20) + 1U);
+	radio_slept += sdr_cycles32() - begin;
+}
+#else
+int sdr_sleep_enable(void) { return 0; }
+void sdr_sleep_disable(void) {}
+void sdr_sleep_until(uint32_t target) { (void)target; }
+#endif
+
 /* Objects created on first use (mutex, semaphore) */
 
 enum { OBJ_NEW = 0, OBJ_CREATING = 1, OBJ_READY = 2 };
@@ -90,25 +149,27 @@ static void obj_ready(uint32_t *state)
 	__atomic_store_n(state, OBJ_READY, __ATOMIC_RELEASE);
 }
 
-/* Mutex: recursive */
-
-static void mutex_create(sdr_mutex_t *m)
-{
-	if (obj_claim(&m->state)) {
-		m->handle = xSemaphoreCreateRecursiveMutexStatic(&m->storage);
-		obj_ready(&m->state);
-	}
-}
+/* Mutex: recursive. Nearly always free or our own: no kernel call then, which may sit in flash. */
 
 void sdr_mutex_lock(sdr_mutex_t *m)
 {
-	mutex_create(m);
-	(void)xSemaphoreTakeRecursive(m->handle, portMAX_DELAY);
+	void *const self = xTaskGetCurrentTaskHandle();
+	void *owner = NULL;
+
+	if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) {
+		m->depth++;
+		return;
+	}
+	while (!__atomic_compare_exchange_n(&m->owner, &owner, self, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+		owner = NULL;
+		vTaskDelay(1);
+	}
+	m->depth = 1;
 }
 
 void sdr_mutex_unlock(sdr_mutex_t *m)
 {
-	(void)xSemaphoreGiveRecursive(m->handle);
+	if (--m->depth == 0U) __atomic_store_n(&m->owner, NULL, __ATOMIC_RELEASE);
 }
 
 /* Semaphore: counting */

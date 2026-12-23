@@ -1,0 +1,15 @@
+menu "SPP client example"
+
+config EXAMPLE_PEER
+    string "Address of the server"
+    default "00:00:00:00:00:00"
+    help
+        BD_ADDR of the board running examples/echo, which logs it at start, or of any other echo server
+        that does not require pairing.
+
+config EXAMPLE_CHANNEL
+    int "RFCOMM channel of the server"
+    range 1 30
+    default 1
+
+endmenu

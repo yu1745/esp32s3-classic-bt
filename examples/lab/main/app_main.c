@@ -745,14 +745,70 @@ static void cmd_txid(uint32_t mhz, int delay_us)
 
 extern void classic_spp_channel_stats(uint16_t *rx, uint16_t *bad);
 
+/* Load on the cores: runs 64 KiB of flash code and reads 64 KiB of flash data in turn. */
+extern void lab_thrash(void);
+static volatile uint8_t g_load;
+static volatile uint32_t g_load_rounds[2];
+
+static void load_task(void *arg)
+{
+	const unsigned core = (unsigned)(uintptr_t)arg;
+	const volatile uint32_t *const data = (const uint32_t *)((uintptr_t)lab_thrash & ~3U);
+	for (;;) {
+		if (!(g_load >> core & 1)) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+		lab_thrash();
+		for (unsigned i = 0; i < 16384; i += 8) (void)data[i];
+		if (!(++g_load_rounds[core] % 1000)) vTaskDelay(1); /* the idle task feeds the watchdog */
+	}
+}
+
+static void cmd_load(int mask)
+{
+	static bool made;
+	if (!made) for (int core = 0; core < 2; core++)
+		xTaskCreatePinnedToCore(load_task, "load", 2048, (void *)(uintptr_t)core, 1, NULL, core);
+	made = true;
+	g_load = mask;
+	P("load: core 0 %s, core 1 %s\n", mask & 1 ? "on" : "off", mask & 2 ? "on" : "off");
+}
+
 /* Test pattern of the one way modes. Its period is longer than any buffer in the path. */
 static uint8_t pattern(uint64_t i) { return i ^ (i >> 8) * 37 ^ (i >> 16) * 101; }
+
+struct serve {
+	int64_t end;
+	int mode;
+	unsigned wrong;
+	TaskHandle_t caller;
+};
+
+static void serve_task(void *arg)
+{
+	static uint8_t buf[512];
+	struct serve *s = arg;
+	uint64_t at = 0;
+	/* As the scan window of earlier versions: a link may outlive it. */
+	while (esp_timer_get_time() < s->end || classic_spp_is_connected()) {
+		if (s->mode == 2) {
+			for (size_t i = 0; i < sizeof(buf); i++) buf[i] = pattern(at + i);
+			const int sent = classic_spp_write(buf, sizeof(buf), pdMS_TO_TICKS(100));
+			if (sent > 0) at += sent;
+			else if (sent < 0) { at = 0; vTaskDelay(pdMS_TO_TICKS(20)); }
+			continue;
+		}
+		const int n = classic_spp_read(buf, sizeof(buf), pdMS_TO_TICKS(100));
+		if (n < 0) { at = 0; vTaskDelay(pdMS_TO_TICKS(20)); }
+		else if (s->mode == 1) for (int i = 0; i < n; i++) s->wrong += buf[i] != pattern(at++);
+		else if (n > 0) classic_spp_write(buf, n, portMAX_DELAY);
+	}
+	xTaskNotifyGive(s->caller);
+	vTaskDelete(NULL);
+}
 
 /* SPP through the library for a number of seconds, then its counters.
  * mode 0 echoes, 1 checks and drops the received pattern, 2 sends the pattern. */
 static void cmd_spp(int seconds, bool verbose, int mode, int buffer)
 {
-	static uint8_t buf[512];
 	static uint16_t ch_rx[79], ch_bad[79];
 	uint8_t a[6];
 	classic_spp_config_t config = CLASSIC_SPP_CONFIG_DEFAULT();
@@ -766,23 +822,11 @@ static void cmd_spp(int seconds, bool verbose, int mode, int buffer)
 	if (err != ESP_OK) { P("spp: %s\n", esp_err_to_name(err)); return; }
 	classic_spp_get_address(a);
 	P("discover %02X:%02X:%02X:%02X:%02X:%02X power=%d\n", a[0], a[1], a[2], a[3], a[4], a[5], g_power);
-	const int64_t end = esp_timer_get_time() + seconds * 1000000LL;
-	uint64_t at = 0;
-	unsigned wrong = 0;
-	/* As the scan window of earlier versions: a link may outlive it. */
-	while (esp_timer_get_time() < end || classic_spp_is_connected()) {
-		if (mode == 2) {
-			for (size_t i = 0; i < sizeof(buf); i++) buf[i] = pattern(at + i);
-			const int sent = classic_spp_write(buf, sizeof(buf), pdMS_TO_TICKS(100));
-			if (sent > 0) at += sent;
-			else if (sent < 0) { at = 0; vTaskDelay(pdMS_TO_TICKS(20)); }
-			continue;
-		}
-		const int n = classic_spp_read(buf, sizeof(buf), pdMS_TO_TICKS(100));
-		if (n < 0) { at = 0; vTaskDelay(pdMS_TO_TICKS(20)); }
-		else if (mode == 1) for (int i = 0; i < n; i++) wrong += buf[i] != pattern(at++);
-		else if (n > 0) classic_spp_write(buf, n, portMAX_DELAY);
-	}
+	/* On the other core: this task has a lower priority than the radio on its own. */
+	struct serve serve = { .end = esp_timer_get_time() + seconds * 1000000LL, .mode = mode,
+			       .caller = xTaskGetCurrentTaskHandle() };
+	if (xTaskCreatePinnedToCore(serve_task, "serve", 3072, &serve, 5, NULL, !CORE) == pdPASS)
+		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 	classic_spp_stats_t s;
 	classic_spp_get_stats(&s);
 	classic_spp_channel_stats(ch_rx, ch_bad);
@@ -791,7 +835,7 @@ static void cmd_spp(int seconds, bool verbose, int mode, int buffer)
 	  (unsigned long)s.connections, s.rx_bytes, s.tx_bytes, (unsigned long)s.rx_packets, (unsigned long)s.tx_packets,
 	  (unsigned long)s.crc_errors, (unsigned long)s.retransmits, (unsigned long)s.missed_slots, (unsigned long)s.late_slots,
 	  s.rx_gain, s.cpu_percent, (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size());
-	if (mode == 1) P("SINK wrong=%u\n", wrong);
+	if (mode == 1) P("SINK wrong=%u\n", serve.wrong);
 	if (verbose) {
 		P("CH");
 		for (int i = 0; i < 79; i++) P(" %u/%u", ch_bad[i], ch_rx[i]);
@@ -813,6 +857,7 @@ static bool run(char **w, int n)
 			   n >= 3 ? (uint32_t)strtoul(w[2], NULL, 10) : 2402,
 			   n >= 4 ? atoi(w[3]) : 0,
 			   n >= 5 ? atoi(w[4]) : 0);
+	else if (!strcmp(w[0], "load")) cmd_load(n >= 2 ? atoi(w[1]) : 0);
 	else if (!strcmp(w[0], "spp")) cmd_spp(n >= 2 ? atoi(w[1]) : 120, n >= 3 && atoi(w[2]), n >= 4 ? atoi(w[3]) : 0,
 					 n >= 5 ? atoi(w[4]) : 0);
 	else if (!strcmp(w[0], "inqch")) cmd_inqch();
@@ -833,10 +878,11 @@ static bool run(char **w, int n)
 			     n >= 4 ? atoi(w[3]) : -1,
 			     n >= 5 ? atoi(w[4]) : 0);
 	else if (!strcmp(w[0], "help"))
-		P("bench [reps] | rxbench [reps] | rxfastbench [reps] | mscan <sec> [MHz] [verbose] [maxcaps] | spp [sec] [channels] [mode] [buffer] | inqch | gain <idx|-1>\n"
+		P("bench [reps] | rxbench [reps] | rxfastbench [reps] | mscan <sec> [MHz] [verbose] [maxcaps] | spp [sec] [channels] [mode] [buffer] | load <mask> | inqch | gain <idx|-1>\n"
 		  "txpower <0..8> | txsign <1|-1> | fastlock <0|1> [settle_us] [learn_mhz] | txid <MHz> [delay_us] | turnbench [reps] [MHz]\n"
 		  "fhsprobe <sec> [settle_us] [power_step] [verbose] | help\n"
 		  "bench: GFSK/baseband CPU benchmark. rxbench: RX scan stages (needs radio; run mscan first).\n"
+		  "load: bit 0 and 1 of the mask run code and data from flash on core 0 and 1, to disturb the radio.\n"
 		  "spp: library server. [channels] 1 adds CRC errors/headers per RF channel.\n"
 		  "  [mode] 0 echo, 1 check and drop a pattern, 2 send it. [buffer] bytes per direction, 0 default.\n"
 		  "mscan: capture 16 MS/s banks and detect GIAC inquiry ID packets (RX only).\n"

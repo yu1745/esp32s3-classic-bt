@@ -10,18 +10,18 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#include "sdr_os.h"
+#include "radio.h"
 #include "spp_link.h"
 
 /* The radio timing depends on these. Kconfig selects the PHY options. */
-#if CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ != 240
-#error "classic_spp needs CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y in sdkconfig.defaults"
+#if CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ != US
+#error "classic_spp needs the highest CPU clock: CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y or _160=y on the ESP32-C3"
 #endif
-#if CONFIG_FREERTOS_UNICORE
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_FREERTOS_UNICORE
 #error "classic_spp needs both cores: unset CONFIG_FREERTOS_UNICORE"
 #endif
-#if !CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB
-#error "classic_spp needs CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y: cache misses make replies late"
+#if CONFIG_IDF_TARGET_ESP32S3 && !CONFIG_CLASSIC_SPP_IRAM && !CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB
+#error "classic_spp needs CONFIG_CLASSIC_SPP_IRAM=y or CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y"
 #endif
 #if CONFIG_PM_ENABLE
 #error "classic_spp needs a constant CPU clock: unset CONFIG_PM_ENABLE"
@@ -103,6 +103,7 @@ static void radio_task(void *arg)
 {
 	struct server *s = arg;
 	s->rc = spp_link_init(&s->link);
+	if (!s->rc) s->rc = radio_sleep_enable();
 	const bool up = s->rc == 0;
 	xSemaphoreGive(s->started);
 	if (up) {
@@ -112,6 +113,7 @@ static void radio_task(void *arg)
 			esp_event_post(CLASSIC_SPP_EVENT, CLASSIC_SPP_EVENT_FAILED, NULL, 0, 0);
 		}
 	}
+	radio_sleep_disable();
 	xSemaphoreGive(s->stopped);
 	vTaskDelete(NULL);
 }
@@ -138,7 +140,7 @@ static esp_err_t start(const classic_spp_config_t *c)
 	ESP_RETURN_ON_FALSE(c && c->device_name && *c->device_name &&
 			    strlen(c->device_name) <= CLASSIC_SPP_NAME_MAX &&
 			    (!c->service_name || strlen(c->service_name) <= CLASSIC_SPP_NAME_MAX) &&
-			    c->rx_gain >= CLASSIC_SPP_RX_GAIN_AUTO && c->rx_gain <= 60 &&
+			    c->rx_gain >= CLASSIC_SPP_RX_GAIN_AUTO && c->rx_gain <= RADIO_GAIN_MAX &&
 			    c->tx_power <= CLASSIC_SPP_TX_POWER_MAX && c->core < portNUM_PROCESSORS &&
 			    c->priority > 0 && c->priority < configMAX_PRIORITIES &&
 			    c->rx_buffer_size <= max && c->tx_buffer_size <= max,
@@ -173,7 +175,6 @@ static esp_err_t start(const classic_spp_config_t *c)
 	l->tx_ready = wake_writer;
 	l->changed = link_changed;
 
-	sdr_os_init();
 	if (xTaskCreatePinnedToCore(radio_task, "classic_spp", STACK_SIZE, s, c->priority, NULL, c->core) != pdPASS) {
 		destroy(s);
 		return ESP_ERR_NO_MEM;
@@ -294,6 +295,36 @@ esp_err_t classic_spp_flush(TickType_t wait)
 		empty = spp_ring_used(&s->link.tx) || s->link.queued ? 0 : empty + 1;
 		if (empty == 2) break;
 		if (wait != portMAX_DELAY && xTaskGetTickCount() - begin >= wait) { err = ESP_ERR_TIMEOUT; break; }
+		vTaskDelay(1);
+	}
+	leave();
+	return err;
+}
+
+esp_err_t classic_spp_connect(const uint8_t addr[6], uint8_t channel, TickType_t wait)
+{
+	const TickType_t begin = xTaskGetTickCount();
+	if (!addr || !channel || channel > 30) return ESP_ERR_INVALID_ARG;
+	struct server *s = enter();
+	if (!s) return ESP_ERR_INVALID_STATE;
+	struct spp_link *l = &s->link;
+	portENTER_CRITICAL(&g_mux);
+	const bool idle = !l->connect && !l->open;
+	if (idle) {
+		memcpy(l->target, addr, sizeof(l->target));
+		l->channel = channel;
+		l->disconnect = false;
+		l->connect = true;
+	}
+	portEXIT_CRITICAL(&g_mux);
+	esp_err_t err = idle ? ESP_OK : ESP_ERR_INVALID_STATE;
+	while (idle && !l->open) {
+		if (!l->connect || l->stop) { err = ESP_FAIL; break; }
+		if (wait != portMAX_DELAY && xTaskGetTickCount() - begin >= wait) {
+			l->disconnect = true; /* ends the attempt */
+			err = ESP_ERR_TIMEOUT;
+			break;
+		}
 		vTaskDelay(1);
 	}
 	leave();

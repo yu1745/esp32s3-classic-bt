@@ -1,9 +1,11 @@
 # ESP32-C3 Classic Bluetooth SPP echo
 
+> The [classic_spp component](../README.md) now supports the ESP32-C3 and is the better choice. This directory keeps
+> the experiment it grew from.
+
 This experimental port runs a Bluetooth Basic Rate peripheral on the C3 radio.
 It supports inquiry, page, single-slot ACL, a subset of LMP, L2CAP, SDP and
-binary RFCOMM echo on channel 1. The `classic_spp` component
-and the examples target the S3.
+binary RFCOMM echo on channel 1.
 
 **Use only with your own equipment in an authorized RF test environment.**
 The PHY may emit calibration tones at startup. The firmware uses private

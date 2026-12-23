@@ -1,0 +1,2 @@
+# idf.py set-target esp32c3 for the other chip.
+CONFIG_IDF_TARGET="esp32s3"

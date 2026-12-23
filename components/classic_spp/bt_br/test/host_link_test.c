@@ -200,8 +200,48 @@ static void ring(void)
 	}
 }
 
+/* Carry whole packets between two hosts until both are silent. */
+static void exchange(struct bt_host *a, struct bt_host *b)
+{
+	while (a->count || b->count) {
+		struct bt_host *const from = a->count ? a : b, *const to = a->count ? b : a;
+		const struct bt_acl p = from->queue[from->head];
+		bt_host_ack(from);
+		bt_host_receive(to, p.llid, p.data, p.len);
+	}
+}
+
+static void client(void)
+{
+	static struct bt_host c, s;
+	uint8_t p[1000];
+	for (unsigned i = 0; i < sizeof(p); i++) p[i] = i*11;
+	memset(&c, 0, sizeof(c)); memset(&s, 0, sizeof(s));
+	c.rx_space = s.rx_space = rx_space; c.rx_data = s.rx_data = rx_data;
+	space = 8192;
+	assert(!bt_host_connect(&c, 0) && !bt_host_connect(&c, 31) && bt_host_connect(&c, 1) && !bt_host_connect(&c, 1));
+	exchange(&c, &s);
+	assert(c.open && s.open && c.cfc && s.cfc && c.mtu == s.mtu && c.mtu == BT_RFCOMM_CFC_MTU);
+	for (int i = 0; i < 200; i++) {
+		struct bt_host *const from = i & 1 ? &c : &s, *const to = i & 1 ? &s : &c;
+		const size_t n = 1 + (i*37) % from->mtu;
+		got_n = 0;
+		assert(bt_host_send(from, p, n));
+		exchange(&c, &s);
+		assert(got_n == n && !memcmp(got, p, n));
+		bt_host_grant(to);
+		exchange(&c, &s);
+	}
+	/* A server without that channel refuses. */
+	memset(&c, 0, sizeof(c)); memset(&s, 0, sizeof(s));
+	c.rx_space = s.rx_space = rx_space;
+	assert(bt_host_connect(&c, 7));
+	exchange(&c, &s);
+	assert(!c.open && !s.open);
+}
+
 int main(void)
 {
-	credits(); plain(); sdp(); lmp(); ring();
+	client(); credits(); plain(); sdp(); lmp(); ring();
 	puts("link layer host tests passed");
 }

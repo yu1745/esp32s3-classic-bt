@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/** Bluetooth Classic Serial Port Profile (SPP) server for the ESP32-S3, in software.
+/** Bluetooth Classic Serial Port Profile (SPP) for the ESP32-S3 and ESP32-C3, in software.
  *
- * One client at a time connects to RFCOMM channel 1 and exchanges a byte stream with
- * classic_spp_read() and classic_spp_write(). The radio task fills one core while started.
+ * One peer at a time, either a client that connects to RFCOMM channel 1 or a server reached with
+ * classic_spp_connect(). Both exchange a byte stream with classic_spp_read() and classic_spp_write().
  * It cannot run together with Wi-Fi or the ESP-IDF Bluetooth controller. */
 #pragma once
 
@@ -32,7 +32,7 @@ typedef enum {
 } classic_spp_event_t;
 
 typedef struct {
-	uint8_t addr[6]; /**< Client BD_ADDR, most significant byte first */
+	uint8_t addr[6]; /**< BD_ADDR of the other side, most significant byte first */
 } classic_spp_peer_t;
 
 typedef struct {
@@ -45,19 +45,20 @@ typedef struct {
 	uint8_t tx_power;          /**< 0 (weakest) .. CLASSIC_SPP_TX_POWER_MAX */
 	bool discoverable;         /**< Answer inquiries. Connecting by address always works */
 	uint8_t core;              /**< Core for the radio task */
-	uint8_t priority;          /**< Priority of the radio task */
+	uint8_t priority;          /**< Priority of the radio task. Above everything else on its core: a late
+	                              wakeup costs a slot */
 } classic_spp_config_t;
 
 #define CLASSIC_SPP_CONFIG_DEFAULT() {          \
-	.device_name = "ESP32-S3 SPP",          \
-	.class_of_device = 0x1f00,              \
-	.rx_buffer_size = 8192,                 \
-	.tx_buffer_size = 8192,                 \
-	.rx_gain = CLASSIC_SPP_RX_GAIN_AUTO,    \
-	.tx_power = 0,                          \
-	.discoverable = true,                   \
-	.core = 1,                              \
-	.priority = 5,                          \
+	.device_name = "ESP32 SPP",                    \
+	.class_of_device = 0x1f00,                     \
+	.rx_buffer_size = 8192,                        \
+	.tx_buffer_size = 8192,                        \
+	.rx_gain = CLASSIC_SPP_RX_GAIN_AUTO,           \
+	.tx_power = CLASSIC_SPP_TX_POWER_MAX,          \
+	.discoverable = true,                          \
+	.core = portNUM_PROCESSORS - 1,                \
+	.priority = 21,                                \
 }
 
 typedef struct {
@@ -71,8 +72,8 @@ typedef struct {
 	uint32_t missed_slots;   /**< Slots without a packet from the client, idle slots included */
 	uint32_t late_slots;     /**< Replies skipped because rendering missed the deadline */
 	uint8_t rx_gain;         /**< Gain index in use on the last channel */
-	uint8_t cpu_percent;     /**< Work done by the radio task on its core during the last link,
-	                              without the time spent spinning for radio deadlines */
+	uint8_t cpu_percent;     /**< Share of its core the radio task occupied during the last link.
+	                              100 with CONFIG_CLASSIC_SPP_SLEEP=n */
 } classic_spp_stats_t;
 
 /** Start the server and wait until the radio is ready (about 150 ms).
@@ -99,6 +100,15 @@ size_t classic_spp_available(void);
 esp_err_t classic_spp_flush(TickType_t wait);
 
 bool classic_spp_is_connected(void);
+
+/** Connect to an SPP server as its client, for example another board with this component on channel 1.
+ * Waits until the serial channel is open. No pairing: the server must allow that. One attempt pages for
+ * about 10 s, clients cannot connect meanwhile. The link ends like any other, with classic_spp_disconnect().
+ * @param addr BD_ADDR of the server, most significant byte first
+ * @param channel RFCOMM server channel, 1..30
+ * @return ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE (not started, or connected already),
+ *         ESP_FAIL (no answer or refused), ESP_ERR_TIMEOUT */
+esp_err_t classic_spp_connect(const uint8_t addr[6], uint8_t channel, TickType_t wait);
 
 /** Ask the client to disconnect. Returns at once, CLASSIC_SPP_EVENT_DISCONNECTED follows. */
 esp_err_t classic_spp_disconnect(void);

@@ -26,6 +26,8 @@ static inline unsigned popcount64(uint64_t x)
 	return (unsigned)(x & 0x7fu);
 }
 
+static inline int32_t div_round32(int32_t a, int32_t b) { return (a >= 0 ? a + b/2 : a - b/2)/b; }
+
 static inline int32_t div_round(int64_t a, int64_t b)
 {
 	if (a >= 0) return (int32_t)((a + b / 2) / b);
@@ -79,11 +81,11 @@ int32_t bt_rx_active_mean(const int16_t *f, size_t flen, const struct bt_rx_bloc
 		return flen ? div_round(s, (int64_t)flen) : 0;
 	}
 	const size_t nb = (flen + BT_RX_BLOCK - 1) / BT_RX_BLOCK;
-	uint64_t total_amp = 0;
+	uint32_t total_amp = 0;       /* 32 bits hold the sums of BT_RX_MAX_SYMS symbols */
 	for (size_t b = 0; b < nb; b++) total_amp += blk->amp_sum[b];
-	const uint64_t avg_amp = total_amp / flen;
-	const uint64_t thr16 = 2 * avg_amp * BT_RX_BLOCK;
-	int64_t sf = 0, sa = 0;
+	const uint32_t avg_amp = total_amp / flen;
+	const uint32_t thr16 = 2 * avg_amp * BT_RX_BLOCK;
+	int32_t sf = 0, sa = 0;
 	size_t nac = 0;
 	int nblocks = 0;
 	const size_t full = flen / BT_RX_BLOCK;
@@ -100,7 +102,7 @@ int32_t bt_rx_active_mean(const int16_t *f, size_t flen, const struct bt_rx_bloc
 		const size_t off = full * BT_RX_BLOCK;
 		const size_t len = flen - off;
 		const uint32_t a = blk->amp_sum[full];
-		if ((uint64_t)a > 2 * avg_amp * len) {
+		if (a > 2 * avg_amp * len) {
 			sf += blk->f_sum[full];
 			sa += a;
 			nac += len;
@@ -108,15 +110,15 @@ int32_t bt_rx_active_mean(const int16_t *f, size_t flen, const struct bt_rx_bloc
 		}
 	}
 	if (nac == 0) {
-		int64_t s = 0;
-		for (size_t i = 0; i < flen; i++) s += f[i];
+		int32_t s = 0;
+		for (size_t b = 0; b < nb; b++) s += blk->f_sum[b];
 		if (mean_amp_out) *mean_amp_out = (int32_t)avg_amp;
 		if (active_out) *active_out = 0;
-		return div_round(s, (int64_t)flen);
+		return div_round32(s, (int32_t)flen);
 	}
-	if (mean_amp_out) *mean_amp_out = div_round(sa, (int64_t)nac);
+	if (mean_amp_out) *mean_amp_out = div_round32(sa, (int32_t)nac);
 	if (active_out) *active_out = nblocks;
-	return div_round(sf, (int64_t)nac);
+	return div_round32(sf, (int32_t)nac);
 }
 
 void bt_rx_slice(const int16_t *f, size_t flen, int32_t mean, uint64_t bits[BT_RX_PHASES][17])
@@ -246,6 +248,8 @@ int bt_rx_sync_find(const uint64_t bits[BT_RX_PHASES][17], size_t nsym, uint32_t
 }
 
 /* Fill local CFO/amplitude diagnostics for one hit from f and block sums. */
+#define PI_F 3.14159265f
+
 static void hit_diag(struct bt_rx_hit *h, const int16_t *f, size_t flen,
 		     const struct bt_rx_blocks *blk)
 {
@@ -272,7 +276,7 @@ static void hit_diag(struct bt_rx_hit *h, const int16_t *f, size_t flen,
 		b1 = (size_t)(j1 / BT_RX_BLOCK) + 1;
 		if (b1 > nb) b1 = nb;
 	}
-	uint64_t loc = 0, nsum = 0;
+	uint32_t loc = 0, nsum = 0;
 	size_t nloc = 0, nnoise = 0;
 	for (size_t b = 0; b < nb; b++) {
 		const size_t off = b * BT_RX_BLOCK;
@@ -286,20 +290,19 @@ static void hit_diag(struct bt_rx_hit *h, const int16_t *f, size_t flen,
 		}
 	}
 	if (nloc == 0 || nnoise == 0) return;
-	const double local_amp = (double)loc / (double)nloc;
-	const double noise_amp = (double)nsum / (double)nnoise;
-	h->local_amp = (float)local_amp;
-	h->noise_amp = (float)noise_amp;
-	h->amp_ratio = noise_amp > 0.0 ? (float)(local_amp / noise_amp) : 0.0f;
+	const float local_amp = (float)loc / (float)nloc;
+	const float noise_amp = (float)nsum / (float)nnoise;
+	h->local_amp = local_amp;
+	h->noise_amp = noise_amp;
+	h->amp_ratio = noise_amp > 0.0f ? local_amp / noise_amp : 0.0f;
 	/* mean f (scaled >>8) ~= A^2*sin(theta)/16 with A = local_amp*pi/16. */
-	const double a = local_amp * 3.14159265358979323846 / 16.0;
-	const double a2 = a * a;
-	double s = a2 > 0.0 ? (double)mean_f * 16.0 / a2 : 0.0;
-	if (s > 0.999) s = 0.999;
-	if (s < -0.999) s = -0.999;
-	const double theta = asin(s);
-	h->cfo_hz = (float)(theta * (double)BT_RX_SAMPLE_RATE /
-			     ((double)BT_RX_DECIM * 2.0 * 3.14159265358979323846));
+	const float a = local_amp * PI_F / 16.0f;
+	const float a2 = a * a;
+	float s = a2 > 0.0f ? (float)mean_f * 16.0f / a2 : 0.0f;
+	if (s > 0.999f) s = 0.999f;
+	if (s < -0.999f) s = -0.999f;
+	const float theta = asinf(s);
+	h->cfo_hz = theta * (float)BT_RX_SAMPLE_RATE / ((float)BT_RX_DECIM * 2.0f * PI_F);
 }
 
 /* Static scratch shared by detect and slice_capture (not reentrant). */
@@ -606,7 +609,27 @@ extern void bt_rx_cross_chunk(const int32_t *sip, const int32_t *sqp, int16_t *f
 size_t bt_rx_dec_disc_pie_blk(const uint32_t *words, size_t nwords, int16_t *f,
 			      struct bt_rx_blocks *blk)
 {
-#ifndef __XTENSA__
+#if defined(__riscv) || defined(BT_SOFT_FAST)
+	const size_t n = nwords >> 2;
+	memset(blk, 0, sizeof(*blk));
+	if (n < 2) return 0;
+	int32_t li = 0, lq = 0;
+	for (size_t g = 0; g < n; g++, words += 4) {
+		const uint32_t a = words[0], b = words[1], c = words[2], d = words[3];
+		const int32_t i = rx_word_i_fast(a) + rx_word_i_fast(b) + rx_word_i_fast(c) + rx_word_i_fast(d);
+		const int32_t q = rx_word_q_fast(a) + rx_word_q_fast(b) + rx_word_q_fast(c) + rx_word_q_fast(d);
+		if (g) {
+			const size_t m = g - 1;
+			const int32_t v = (q*li - i*lq) >> 8;
+			*f++ = v;
+			blk->f_sum[m >> 4] += v;
+			if (!(m & 3)) blk->amp_sum[m >> 4] += 4*(abs(i) + abs(q)); /* enough for a mean */
+		}
+		li = i;
+		lq = q;
+	}
+	return n - 1;
+#elif !defined(__XTENSA__)
 	return bt_rx_dec_disc(words, nwords, f, blk);
 #else
 	const size_t ng = nwords >> 2;
@@ -719,6 +742,18 @@ void bt_timed_soft_c(const uint32_t *p, int32_t *out, size_t n)
 	}
 }
 
-#ifndef __XTENSA__
+#if defined(__riscv) || defined(BT_SOFT_FAST)
+/* Four samples instead of 16: the ESP32-C3 has about 100 us between a packet and its reply. Three samples apart,
+ * the two of a half attenuate neighbours 2 to 4 MHz away. */
+void bt_timed_soft(const uint32_t *p, int32_t *out, size_t n)
+{
+	for (; n; n--, p += 16) {
+		const uint32_t a = p[2], b = p[5], c = p[10], d = p[13];
+		const int32_t i0 = rx_word_i_fast(a) + rx_word_i_fast(b), q0 = rx_word_q_fast(a) + rx_word_q_fast(b);
+		const int32_t i1 = rx_word_i_fast(c) + rx_word_i_fast(d), q1 = rx_word_q_fast(c) + rx_word_q_fast(d);
+		*out++ = i0*q1 - q0*i1;
+	}
+}
+#elif !defined(__XTENSA__)
 void bt_timed_soft(const uint32_t *p, int32_t *out, size_t n) { bt_timed_soft_c(p, out, n); }
 #endif

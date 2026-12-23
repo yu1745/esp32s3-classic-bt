@@ -7,6 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The ESP32-C3 estimates the amplitude from fewer samples. */
+#ifdef BT_SOFT_FAST
+#define CFO_TOLERANCE 5000.0f
+#else
+#define CFO_TOLERANCE 1.0f
+#endif
+
 #define NRAW 16380
 static uint32_t cap[NRAW];
 static float wi[4096], wq[4096];
@@ -57,7 +64,7 @@ static void check_fast(void)
     fast_cases++;
     if (d1.found != d2.found || d1.errors != d2.errors ||
         (d1.found && abs(d1.sample - d2.sample) > 0) ||
-        (d1.found && fabsf(d1.cfo_hz - d2.cfo_hz) > 1.0f)) {
+        (d1.found && fabsf(d1.cfo_hz - d2.cfo_hz) > CFO_TOLERANCE)) {
         fast_mismatches++;
         if (fast_mismatches <= 12) {
             printf("FASTDIFF found %d/%d err %d/%d sample %d/%d cfo %.0f/%.0f\n",

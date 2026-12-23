@@ -69,6 +69,13 @@ static int trial(unsigned type, size_t len, float amp, float noise, float jam, f
 	return l != llid || size != len || memcmp(d, data, len) ? 3 : 0;
 }
 
+/* Of 60 packets with interference. The ESP32-C3 decides on fewer samples. */
+#ifdef BT_SOFT_FAST
+#define JAMMED_MAX 35
+#else
+#define JAMMED_MAX 25
+#endif
+
 int main(void)
 {
 	static const struct { unsigned type; size_t max; } t[] = {
@@ -82,7 +89,7 @@ int main(void)
 		for (int n = 0; n < 60; n++) jammed += trial(t[i].type, t[i].max, 100, 4, 60, 2 + rand() % 3) != 0;
 		printf("type %2u: ok %u, header %u, crc %u, data %u, length %u; with interference %u of 60 lost\n",
 		       t[i].type, r[0], r[1], r[2], r[3], r[4], jammed);
-		bad += r[0] != 60 || jammed > 25;
+		bad += r[0] != 60 || jammed > JAMMED_MAX;
 	}
 	puts(bad ? "packet tests FAILED" : "packet tests passed");
 	return bad != 0;

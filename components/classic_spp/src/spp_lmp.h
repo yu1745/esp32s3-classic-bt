@@ -6,7 +6,7 @@
 #include "sdkconfig.h"
 #endif
 
-enum { LMP_DETACH = 7, LMP_SETUP_COMPLETE = 49, LMP_PREFERRED_RATE = 36, LMP_MAX_SLOT = 45 };
+enum { LMP_ACCEPTED = 3, LMP_DETACH = 7, LMP_HOST_CONNECTION = 51, LMP_SETUP_COMPLETE = 49, LMP_PREFERRED_RATE = 36, LMP_MAX_SLOT = 45 };
 
 /* Slots per packet we announce. */
 #if defined(CONFIG_CLASSIC_SPP_MULTI_SLOT)

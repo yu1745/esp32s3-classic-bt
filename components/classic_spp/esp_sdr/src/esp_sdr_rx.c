@@ -237,12 +237,11 @@ static int capture_locked(enum esp_sdr_rate rate, size_t count, volatile uint32_
 	start = (uint32_t)*t0;
 	REG_WRITE(DUMP_CTRL_REG, ctrl | DUMP_CTRL_TRIGGER);
 	REG_WRITE(DUMP_CTRL_REG, ctrl);
-	if (work != NULL) {
-		/* The engine fills the bank by itself: only the trigger needs masked interrupts. */
-		sdr_irq_restore(*key);
-		work(arg);
-		*key = sdr_irq_mask();
-	}
+	/* The engine fills the bank by itself: only the trigger needs masked interrupts. */
+	sdr_irq_restore(*key);
+	if (work != NULL) work(arg);
+	sdr_sleep_until(start + count * (sdr_cycles_per_sec() / esp_sdr_rx_rate_hz(rate)));
+	*key = sdr_irq_mask();
 	do {
 		done = (REG_READ(DUMP_CTRL_REG) & DUMP_CTRL_DONE) != 0U;
 		elapsed = sdr_cycles_to_us(sdr_cycles32() - start);
@@ -282,6 +281,7 @@ static int capture_bank_at(bool alternate, enum esp_sdr_rate rate, size_t count,
 		sdr_mutex_unlock(&esp_sdr_lock);
 		return -EAGAIN;
 	}
+	if (at_cycle > now) sdr_sleep_until((uint32_t)at_cycle - sdr_us_to_cycles(5));
 	key = sdr_irq_mask();
 	ret = capture_locked(rate, count, bank, usage, at_cycle, &t0, &key, work, arg);
 	sdr_irq_restore(key);
@@ -344,6 +344,7 @@ IRAM_ATTR int esp_sdr_rx_stream(bool share_tx, size_t first, size_t chunk, uint6
 	sdr_mutex_lock(&esp_sdr_lock);
 	(void)esp_sdr_rx_gain_refresh();
 	saved = DUMP_USAGE_READ();
+	if (at_cycle > sdr_cycles64()) sdr_sleep_until((uint32_t)at_cycle);
 	sdr_irq_state_t key = sdr_irq_mask();
 	(void)wait_for_capture(at_cycle);
 	REG_WRITE(DUMP_CTRL_REG, 0);
@@ -361,6 +362,7 @@ IRAM_ATTR int esp_sdr_rx_stream(bool share_tx, size_t first, size_t chunk, uint6
 		uint32_t *const ahead = bank[cur ^ 1U];
 
 		if (!end) for (uint32_t j = 0; j < SEAM_WORDS; j++) ahead[(want - SEAM_BEFORE + j) & RING_MASK] = SENTINEL;
+		sdr_sleep_until(begin + want * 15U);
 		for (;;) {
 			key = sdr_irq_mask();
 			const uint32_t now = REG_READ(DUMP_WRITE_INDEX_REG) & RING_MASK;
@@ -402,7 +404,8 @@ IRAM_ATTR int esp_sdr_rx_stream(bool share_tx, size_t first, size_t chunk, uint6
 		for (uint32_t j = 0; j < SEAM_WORDS; j++) seam[j] = bank[cur][(done + j) & RING_MASK];
 		seamed = true;
 		cur ^= 1U;
-		next = done + chunk;
+		/* Fewer, longer runs until the end is near: what follows the last sample is urgent. */
+		next = done + (total - done > 4U * chunk ? 3U * chunk : chunk);
 	}
 out:
 	REG_WRITE(DUMP_CTRL_REG, 0);

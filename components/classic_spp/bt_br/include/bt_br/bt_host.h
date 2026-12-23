@@ -10,8 +10,8 @@
 
 /* A full DH1 payload. */
 #define BT_HOST_MTU 27
-/* The C3 echo keeps a whole second of replies here, the S3 has the application's buffer. */
-#ifdef CONFIG_IDF_TARGET_ESP32C3
+/* The experiment in c3/ keeps a whole second of replies here. The component has the application's buffer. */
+#if defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(CONFIG_CLASSIC_SPP_RADIO)
 #define BT_HOST_QUEUE 400
 #else
 #define BT_HOST_QUEUE 80
@@ -42,10 +42,15 @@ struct bt_host {
 	uint16_t peer[2];
 	uint8_t ident;
 	bool open;
+	bool initiator;       /* bt_host_connect() was called */
+	uint8_t dlci;         /* of the serial channel, 0: 2, that is server channel 1 */
+	uint8_t configured;   /* L2CAP channel 65: bit 0 by us, bit 1 by the peer */
 };
 bool bt_host_receive(struct bt_host *h, uint8_t llid, const uint8_t *p, size_t n);
 bool bt_host_queue(struct bt_host *h, uint8_t llid, const uint8_t *p, size_t n);
 void bt_host_ack(struct bt_host *h);
+/* Open RFCOMM server channel 1..30 of the peer. h->open tells when it is done. */
+bool bt_host_connect(struct bt_host *h, uint8_t channel);
 /* True while a whole incoming frame fits. Credits already bound the peer when negotiated. */
 bool bt_host_rx_ready(const struct bt_host *h);
 /* Payload bytes bt_host_send() takes now (0: closed, no credit or queue busy). */

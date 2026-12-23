@@ -47,6 +47,28 @@ static void signal_reply(struct bt_host *h, unsigned op, unsigned id, const uint
 	send_sdu(h, 1, cmd, n+4);
 }
 
+static bool rf_send(struct bt_host *h, unsigned dlci, unsigned ctrl, const uint8_t *p, size_t n);
+static unsigned serial_dlci(const struct bt_host *h) { return h->dlci ? h->dlci : 2; }
+
+/* Both directions of our L2CAP channel are configured: start RFCOMM. */
+static void configured(struct bt_host *h, unsigned who)
+{
+	if (!h->initiator || h->configured == 3) return;
+	h->configured |= who;
+	if (h->configured == 3) rf_send(h, 0, 0x3f, NULL, 0);
+}
+
+bool bt_host_connect(struct bt_host *h, uint8_t channel)
+{
+	const uint8_t req[] = { 3, 0, 65, 0 }; /* RFCOMM, our channel id */
+	if (h->initiator || h->peer[1] || !channel || channel > 30) return false;
+	h->initiator = true;
+	h->dlci = channel << 1;
+	if (++h->ident == 0) h->ident++;
+	signal_reply(h, 2, h->ident, req, sizeof(req));
+	return true;
+}
+
 static void signal_command(struct bt_host *h, unsigned op, unsigned id, const uint8_t *p, size_t n)
 {
 	uint8_t v[12] = {0};
@@ -66,12 +88,23 @@ static void signal_command(struct bt_host *h, unsigned op, unsigned id, const ui
 		}
 		break;
 	}
+	case 3: /* Connection Response */
+		if (n != 8 || !h->initiator || le(p+2) != 65 || le(p+4) || h->peer[1]) return;
+		h->peer[1] = le(p);
+		put(v, h->peer[1]);
+		if (++h->ident == 0) h->ident++;
+		signal_reply(h, 4, h->ident, v, 4);
+		break;
 	case 4: { /* Configuration Request */
 		if (n < 4 || le(p)<64 || le(p)>65) return;
 		put(v, h->peer[le(p)-64]);
 		signal_reply(h, 5, id, v, 6);
+		if (le(p) == 65) configured(h, 2);
 		break;
 	}
+	case 5: /* Configuration Response */
+		if (n >= 6 && le(p) == 65 && !le(p+4)) configured(h, 1);
+		break;
 	case 6:
 		if (n != 4 || le(p)<64 || le(p)>65 || le(p+2) != h->peer[le(p)-64]) return;
 		signal_reply(h, 7, id, p, n);
@@ -85,7 +118,7 @@ static void signal_command(struct bt_host *h, unsigned op, unsigned id, const ui
 		if (le(p) != 2) put(v+2, 1);
 		signal_reply(h, 11, id, v, le(p)==2 ? 8 : 4);
 		break;
-	case 1: case 5: case 7: case 11: break;
+	case 1: case 7: case 11: break;
 	default: signal_reply(h, 1, id, v, 2);
 	}
 }
@@ -192,7 +225,7 @@ static uint8_t fcs(const uint8_t *p, unsigned n)
 	return 0xff-r;
 }
 
-/* Responder: CR=1 for UA/DM responses, 0 for outgoing UIH commands.
+/* C/R is 1 in the initiator's commands, UIH included, and in the responses to them.
  * A UIH frame with credits sets P/F and carries one extra octet the length does not count. */
 static bool rf_send_credits(struct bt_host *h, unsigned dlci, unsigned ctrl, unsigned credits,
 			    const uint8_t *p, size_t n)
@@ -200,7 +233,8 @@ static bool rf_send_credits(struct bt_host *h, unsigned dlci, unsigned ctrl, uns
 	uint8_t frame[BT_RFCOMM_CFC_MTU+6];
 	size_t at = 0;
 	if (n > BT_RFCOMM_CFC_MTU) return false;
-	frame[at++] = (dlci<<2) | (ctrl == 0xef ? 1 : 3);
+	const bool command = ctrl == 0xef || ctrl == 0x3f || ctrl == 0x53;
+	frame[at++] = (dlci<<2) | (command == h->initiator ? 3 : 1);
 	frame[at++] = credits ? ctrl | 0x10 : ctrl;
 	if (n < 128) frame[at++] = 2*n+1;
 	else { frame[at++] = 2*n; frame[at++] = n>>7; }
@@ -238,7 +272,7 @@ void bt_host_grant(struct bt_host *h)
 	if (want > BT_RFCOMM_MAX_CREDITS) want = BT_RFCOMM_MAX_CREDITS;
 	if (want <= h->rx_credits || (h->rx_credits && want - h->rx_credits < 4)) return;
 	unsigned extra = take_grant(h);
-	if (extra && !rf_send_credits(h, 2, 0xef, extra, NULL, 0)) h->rx_credits -= extra;
+	if (extra && !rf_send_credits(h, serial_dlci(h), 0xef, extra, NULL, 0)) h->rx_credits -= extra;
 }
 
 size_t bt_host_send_room(const struct bt_host *h)
@@ -252,7 +286,7 @@ bool bt_host_send(struct bt_host *h, const uint8_t *p, size_t n)
 {
 	if (!n || n > bt_host_send_room(h)) return false;
 	unsigned extra = take_grant(h);
-	if (!rf_send_credits(h, 2, 0xef, extra, p, n)) { h->rx_credits -= extra; return false; }
+	if (!rf_send_credits(h, serial_dlci(h), 0xef, extra, p, n)) { h->rx_credits -= extra; return false; }
 	if (h->cfc) h->tx_credits--;
 	return true;
 }
@@ -262,6 +296,30 @@ bool bt_host_rx_ready(const struct bt_host *h)
 	/* Leave room in the queue for the longest reply to a complete SDU. */
 	if (h->count > BT_HOST_QUEUE - 8) return false;
 	return !h->rx_data || !h->open || h->cfc || h->rx_space(h->ctx) >= 2u*h->mtu;
+}
+
+static void rf_opened(struct bt_host *h)
+{
+	h->open = true;
+	h->peer_stopped = false;
+	if (!h->mtu) h->mtu = 127; /* no parameter negotiation */
+	const uint8_t msc[] = {0xe3, 5, (serial_dlci(h)<<2)|3, 0x8d};
+	rf_send(h, 0, 0xef, msc, sizeof(msc));
+}
+
+static unsigned initial_credits(const struct bt_host *h, unsigned mtu)
+{
+	const size_t fit = h->rx_space(h->ctx) / mtu;
+	return fit > 7 ? 7 : fit;
+}
+
+/* The multiplexer answered our SABM: negotiate credits and frame size for the serial channel. */
+static void rf_negotiate(struct bt_host *h)
+{
+	h->rx_credits = initial_credits(h, BT_RFCOMM_CFC_MTU);
+	uint8_t pn[] = {0x83, 0x11, h->dlci, 0xf0, 7, 0, 0, 0, 0, h->rx_credits};
+	put(pn+6, BT_RFCOMM_CFC_MTU);
+	rf_send(h, 0, 0xef, pn, sizeof(pn));
 }
 
 static void rf_receive(struct bt_host *h, const uint8_t *p, size_t n)
@@ -275,23 +333,25 @@ static void rf_receive(struct bt_host *h, const uint8_t *p, size_t n)
 	if (len+head+credit+1 != n) return;
 	if (p[n-1] != fcs(p, uih ? 2 : head)) return;
 	if (ctrl == 0x3f || ctrl == 0x53) { /* SABM / DISC */
-		if (dlci && dlci != 2) { rf_send(h, dlci, 0x1f, NULL, 0); return; }
+		if (dlci && dlci != serial_dlci(h)) { rf_send(h, dlci, 0x1f, NULL, 0); return; }
 		rf_send(h, dlci, 0x73, NULL, 0);
 		if (!dlci || ctrl == 0x53) {
 			h->open = h->cfc = false;
 			return;
 		}
-		h->open = true;
-		h->peer_stopped = false;
-		if (!h->mtu) h->mtu = 127; /* no parameter negotiation */
-		uint8_t msc[] = {0xe3, 5, (2<<2)|3, 0x8d};
-		rf_send(h, 0, 0xef, msc, sizeof(msc));
+		rf_opened(h);
 		return;
 	}
+	if (h->initiator && ctrl == 0x73 && !h->open) { /* UA */
+		if (!dlci) rf_negotiate(h);
+		else if (dlci == h->dlci) rf_opened(h);
+		return;
+	}
+	if (ctrl == 0x1f) h->open = h->cfc = false; /* DM */
 	if (!uih) return;
 	p += head;
 	if (dlci) {
-		if (dlci != 2 || !h->open) return;
+		if (dlci != serial_dlci(h) || !h->open) return;
 		if (credit) h->tx_credits += *p++;
 		if (!len) return;
 		if (!h->rx_data) { rf_send(h, dlci, 0xef, p, len); return; }
@@ -300,13 +360,21 @@ static void rf_receive(struct bt_host *h, const uint8_t *p, size_t n)
 		return;
 	}
 	n = len;
+	if (h->initiator && !h->open && n == 10 && p[0] == 0x81 && p[2] == h->dlci) { /* PN response */
+		const unsigned mtu = le(p+6);
+		h->cfc = (p[3]&0xf0) == 0xe0;
+		h->mtu = mtu > BT_RFCOMM_CFC_MTU ? BT_RFCOMM_CFC_MTU : mtu;
+		h->tx_credits = h->cfc ? p[9]&7 : 0;
+		if (h->mtu >= 23) rf_send(h, h->dlci, 0x3f, NULL, 0);
+		return;
+	}
 	if (n < 2 || n > 127 || !(p[0]&2) || !(p[1]&1) || (p[1]>>1)+2u != n) return;
 	uint8_t ans[127];
 	memcpy(ans, p, n);
 	ans[0] &= ~2;
 	switch (p[0]) {
 	case 0x83: { /* PN */
-		if (n != 10 || p[2] != 2) return;
+		if (n != 10 || p[2] != serial_dlci(h)) return;
 		const bool cfc = h->rx_data && (p[3]&0xf0) == 0xf0;
 		unsigned mtu = le(p+6), limit = cfc ? BT_RFCOMM_CFC_MTU : BT_RFCOMM_MTU;
 		if (mtu < 23) return; /* below the specified minimum */
@@ -316,10 +384,7 @@ static void rf_receive(struct bt_host *h, const uint8_t *p, size_t n)
 			h->cfc = cfc;
 			h->tx_credits = cfc ? p[9]&7 : 0;
 			h->rx_credits = 0;
-			if (cfc) {
-				size_t fit = h->rx_space(h->ctx) / mtu;
-				h->rx_credits = fit > 7 ? 7 : fit;
-			}
+			if (cfc) h->rx_credits = initial_credits(h, mtu);
 		}
 		ans[3] = cfc ? 0xe0 : 0;
 		put(ans+6, mtu);
@@ -327,7 +392,7 @@ static void rf_receive(struct bt_host *h, const uint8_t *p, size_t n)
 		break;
 	}
 	case 0xe3:
-		if (n >= 4 && p[2]>>2 == 2) h->peer_stopped = p[3]&2;
+		if (n >= 4 && p[2]>>2 == serial_dlci(h)) h->peer_stopped = p[3]&2;
 		break;
 	case 0x23: break; /* TEST */
 	default: ans[0] = 0x11; ans[1] = 3; ans[2] = p[0]; n = 3;

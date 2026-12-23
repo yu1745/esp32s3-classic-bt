@@ -1,7 +1,7 @@
 config CLASSIC_SPP_RADIO
     bool
     default y
-    depends on IDF_TARGET_ESP32S3
+    depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32C3
     # Fixed gain and transmit enable calls live in the PHY certification library.
     select ESP_PHY_ENABLE_CERT_TEST
     # The periodic PLL adjustment would retune the radio inside a slot.
@@ -14,3 +14,22 @@ config CLASSIC_SPP_MULTI_SLOT
     depends on IDF_TARGET_ESP32S3
     help
         Several times the throughput. Reserves 192 KiB of internal SRAM for the radio instead of 128 KiB.
+
+config CLASSIC_SPP_IRAM
+    bool "Classic SPP: run from internal RAM"
+    default y
+    depends on CLASSIC_SPP_RADIO
+    help
+        Keeps the component's code and tables in internal RAM, about 38 KB, so that other code cannot push the
+        radio out of the instruction cache. Without it the component loses slots when other tasks are busy, and
+        on the ESP32-S3 it needs the 32 KB instruction cache.
+
+config CLASSIC_SPP_SLEEP
+    bool "Classic SPP: sleep between radio deadlines" if IDF_TARGET_ESP32S3
+    default y
+    depends on CLASSIC_SPP_IRAM || IDF_TARGET_ESP32C3
+    select ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD if IDF_TARGET_ESP32C3
+    help
+        A timer interrupt wakes the radio task shortly before each deadline, and other tasks run on its core
+        meanwhile. Without it the task polls and occupies its core. Uses Xtensa timer 1 of that core on the
+        ESP32-S3 and esp_timer on the ESP32-C3, which has a single core and always sleeps.

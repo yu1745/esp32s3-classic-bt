@@ -12,7 +12,7 @@
 #define HEAD_SAMPLES (LEAD_SAMPLES + 24 + SPS*126)
 struct packet {
 	const uint8_t *ac;
-	bool page;                  /* the FHS of a page response, decoded by the caller */
+	bool page;                  /* an ID, or the FHS of a page response, which the caller decodes */
 	uint8_t head[54];
 	uint8_t lt_addr, uap, clk6;
 	bool found;                 /* a header for us */
