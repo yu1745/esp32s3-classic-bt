@@ -1,0 +1,8 @@
+version: "0.2.0"
+description: Bluetooth Classic SPP server in software for the ESP32-S3
+url: https://github.com/yu1745/esp32s3-classic-bt
+license: AGPL-3.0-or-later
+targets:
+  - esp32s3
+dependencies:
+  idf: ">=6.1"

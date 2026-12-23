@@ -1,0 +1,16 @@
+config CLASSIC_SPP_RADIO
+    bool
+    default y
+    depends on IDF_TARGET_ESP32S3
+    # Fixed gain and transmit enable calls live in the PHY certification library.
+    select ESP_PHY_ENABLE_CERT_TEST
+    # The periodic PLL adjustment would retune the radio inside a slot.
+    select ESP_PHY_DEBUG
+    select ESP_PHY_DISABLE_PLL_TRACK
+
+config CLASSIC_SPP_MULTI_SLOT
+    bool "Classic SPP: packets over three and five slots"
+    default y
+    depends on IDF_TARGET_ESP32S3
+    help
+        Several times the throughput. Reserves 192 KiB of internal SRAM for the radio instead of 128 KiB.

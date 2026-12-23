@@ -18,3 +18,8 @@ __pycache__/
 /c3/sdkconfig.old
 /c3/managed_components/
 /c3/dependencies.lock
+/examples/*/build*/
+/examples/*/sdkconfig
+/examples/*/sdkconfig.old
+/examples/*/managed_components/
+/examples/*/dependencies.lock

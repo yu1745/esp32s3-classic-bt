@@ -2,7 +2,8 @@
 
 This experimental port runs a Bluetooth Basic Rate peripheral on the C3 radio.
 It supports inquiry, page, single-slot ACL, a subset of LMP, L2CAP, SDP and
-binary RFCOMM echo on channel 1. The root ESP-IDF project still targets the S3.
+binary RFCOMM echo on channel 1. The `classic_spp` component
+and the examples target the S3.
 
 **Use only with your own equipment in an authorized RF test environment.**
 The PHY may emit calibration tones at startup. The firmware uses private

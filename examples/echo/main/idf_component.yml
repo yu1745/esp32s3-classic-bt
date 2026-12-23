@@ -1,0 +1,3 @@
+dependencies:
+  classic_spp:
+    path: ../../../components/classic_spp
